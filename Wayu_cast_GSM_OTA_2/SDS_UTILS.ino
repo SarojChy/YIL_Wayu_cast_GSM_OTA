@@ -23,7 +23,10 @@ bool readSDS(float &pm25, float &pm10) {
 
     switch (sds_len) {
       case 0: // Expecting Start Header 0xAA
-        if (value == 0xAA) sds_len = 1;
+        if (value == 0xAA) {
+          sds_len = 1;
+          sds_checksum_calc = 0;
+        }
         break;
 
       case 1: // Expecting Command ID 0xC0
@@ -67,6 +70,7 @@ bool readSDS(float &pm25, float &pm10) {
         } else {
           LOG("SDS Checksum Error!");
           sds_len = 0; // Reset
+          sds_checksum_calc = 0;
         }
         break;
 

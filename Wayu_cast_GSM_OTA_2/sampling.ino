@@ -11,10 +11,6 @@ SensorData sampleSensors(uint8_t samples, uint32_t interval_ms) {
 
     uint32_t startTime = millis();
 
-    //    error = my_sds.read(&p25, &p10);
-    bool pm_ok = readSDS(p25, p10);
-
-
     float h = dht.readHumidity();
     float t = dht.readTemperature();
 
@@ -35,13 +31,6 @@ SensorData sampleSensors(uint8_t samples, uint32_t interval_ms) {
       cnt_dht++;
     }
 
-    // ----- PM -----
-    if (pm_ok && p10 >= 0 && p25 >= 0) {
-      sum_p10 += p10;
-      sum_p25 += p25;
-      cnt_pm++;
-    }
-
     // ----- BMP -----
     if (!isnan(tb) && pb > 0) {
       sum_temp_bmp += tb;
@@ -49,15 +38,29 @@ SensorData sampleSensors(uint8_t samples, uint32_t interval_ms) {
       cnt_bmp++;
     }
 
-    // ---- Wait for interval ----
+    bool pm_ok = false;
+
     while (millis() - startTime < interval_ms) {
-      yield();      // feed watchdog
-      delay(1);     // small safe delay
+      if (readSDS(p25, p10)) {
+        pm_ok = true;
+      }
+      yield();
+      delay(2);
     }
+
+    // ----- PM -----
+    if (pm_ok && p10 >= 0 && p25 >= 0) {
+      sum_p10 += p10;
+      sum_p25 += p25;
+      cnt_pm++;
+    }
+
+
     LOG("Sampling: " + String(i));
     LOGF("SDS011: PM2.5 = %.2f ug/m3, PM10 = %.2f ug/m3", p25, p10);
     LOGF("DHT11 : Temp = %.1f C, Hum = %.1f %%", t, h);
     LOGF("BMP280: Temp = %.1f C, Pres = %.2f hPa", tb, pb);
+    yield();
   }
 
   out.valid_dht = cnt_dht > 0;

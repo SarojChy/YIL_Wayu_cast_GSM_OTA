@@ -13,14 +13,12 @@
 #include "FS.h"
 #include <DNSServer.h>
 
-
 #define DHTPIN 13
 #define DHTTYPE    DHT22
 DHT dht(DHTPIN, DHTTYPE);
 float p10, p25;
-int error;
 // ---------- BMP180 Setup (I2C on D3/D4) ----------
-Adafruit_BMP085 bmp;  // D5 = GPIO14 (SDA), D6 = GPIO12 (SCL)
+Adafruit_BMP085 bmp;  // D3 = GPIO0 (SDA), D4 = GPIO2 (SCL)
 
 #define trig_pin 3
 const byte DNS_PORT = 53;
@@ -51,7 +49,7 @@ uint8_t httpFailCount = 0;
 SoftwareSerial sdsSerial(SDS_RX, SDS_TX);
 
 #define APN_NAME "ntnet"
-String MainDomain = "http://opensensormapx.dev.techcolab.org";
+String MainDomain = "http://opensensormap.dev.techcolab.org";
 String postPath = "/api/v1/sensors/push-data/";
 String HTTP_URL_POST  = MainDomain + postPath;
 String HTTP_POST_CT = "application/json";
@@ -60,15 +58,20 @@ String checkFirmwareURL = MainDomain + OTA_CheckPath;
 
 const char* WIFI_SSID     = "abcde";
 const char* WIFI_PASSWORD = "88888888";
-String WiFi_SSLdomain = "https://opensensormapx.dev.techcolab.org";
-String WiFi_SSL_URL = WiFi_SSLdomain + OTA_CheckPath;
+String WiFi_domain = "http://opensensormap.dev.techcolab.org";
+String WiFi_checkFirmwareURL = WiFi_domain + OTA_CheckPath;
 
-//const char device_iId[] = "9cda07ab-fb27-436f-99a9-436f6a4cbe16";
+//const char device_iId[] = "d157c841-ebf1-4737-b969-70037a82e8a1";
 bool connectionStatus = false;
 unsigned long now = 0;
 unsigned long loopMillis = 0;
 const unsigned long LOOP_INTERVAL = 1000 * 60 * 5;
 //const unsigned long LOOP_INTERVAL = 1000 * 60;
+
+bool taskRunning = false;
+bool firmwareCheckPending = false;
+unsigned long lastFirmwareCheck = 0;
+const unsigned long FIRMWARE_CHECK_INTERVAL = 1000 * 60 * 60;
 
 bool useSSL = false;
 SoftwareSerial modem(MODEM_RX, MODEM_TX); // RX, TX
@@ -99,6 +102,8 @@ struct SensorData {
   bool valid_dht;
   bool valid_bmp;
 };
+SensorData lastSample;  // shared between sample and send functions
+bool hasSample = false; // flag to know if we already sampled
 
 bool bmpOK = false;
 bool httpSuscess = false;
@@ -119,6 +124,16 @@ enum OtaMode {
 void setup() {
   Serial.begin(115200);
   delay(5000);
+  initSPIFFS();
+  //      writeFile(SPIFFS, VERSION_PATH, "0.0.0");
+  checkFirmwareURL += readRawVersion();
+  WiFi_checkFirmwareURL += readRawVersion();
+
+  if (connectWiFi(10000)) {
+    sendDataToServer();
+  }
+  stopWiFi();
+  delay(2000);
   long detected = detectBaudRate();
   if (detected == 0) {
     LOG("ERROR: Could not detect modem baud. Check wiring/power.");
@@ -131,19 +146,19 @@ void setup() {
   if (detected != MODEM_BAUD) {
 
     LOGF("Modem not at target baud. Setting persistent baud to: % ld", MODEM_BAUD);
-
-
     bool changed = setModemBaudPersistent(detected, MODEM_BAUD);
 
     if (changed) {
       LOGF("Baud set to: % ld", MODEM_BAUD);
       LOG(" successfully. Rebooting ESP...");
+      sendAT("AT + CRESET");
       delay(300);
       ESP.restart();
     } else {
 
       LOGF("ERROR: Failed to set modem baud to: % ld", MODEM_BAUD);
       modem.begin(detected);
+      sendAT("AT + CRESET");
       ESP.restart();
     }
 
@@ -153,18 +168,11 @@ void setup() {
     delay(100);
   }
 
-  initSPIFFS();
-
-  if (connectWiFi(10000)) {
-    sendDataToServer();
-  }
-  stopWiFi();
-  delay(2000);
-
   modem.begin(MODEM_BAUD);
   Wire.begin(0, 2);
   dht.begin();
   sdsSerial.begin(9600);
+  //  writeFile(SPIFFS, deviceIDPath, "d157c841-ebf1-4737-b969-70037a82e8a1");
 
   yield();
   deviceID = readFile(SPIFFS, deviceIDPath);
@@ -214,15 +222,16 @@ void setup() {
   LOG(F("SIM detected , Normal operation"));
   delay(500);
   httpInit(useSSL);
-  //  writeFile(SPIFFS, deviceIDPath, device_iId);
-  checkFirmwareURL += readRawVersion();
+
+
   if (!fetchHTTPResponse(checkFirmwareURL.c_str())) {
     //    LOG("not OK");/
     //    return;
   }
-  LOG("Completed");
+  LOG("Setup Finished");
   delay(1000);
-  doTask();
+  sampelData();
+  sendTask();
   yield();
 }
 
@@ -232,18 +241,22 @@ void loop() {
     dnsServer.processNextRequest();
     yield();
   }
+  // Data sending timer
   if (now - loopMillis >= LOOP_INTERVAL && !apModeActive) {
     loopMillis = now;
-
     bool success = false;
+    // Sample once per interval
+    if (!hasSample) {
+      sampelData();
+    }
 
     for (int attp = 1; attp <= HTTP_FAIL_LIMIT; attp++) {
       LOGF("[HTTP] Attempt % d / % d\n", attp, HTTP_FAIL_LIMIT);
-      success = doTask();
+      taskRunning = true;
+      success = sendTask();
       if (success) {
         httpFailCount = 0;
         httpSuscess = true;
-        LOG("HTTP SUCCESS..............................");
         break;
       } else {
         httpFailCount++;
@@ -254,10 +267,37 @@ void loop() {
       delay(100);
       yield();
     }
+    taskRunning = false;
+    if (firmwareCheckPending) {
+      firmwareCheckPending = false;
+      lastFirmwareCheck = now;
+      LOG("[OTA] Running deferred firmware check...");
+      taskRunning = true;
+      fetchHTTPResponse(checkFirmwareURL.c_str());
+      taskRunning = false;
+    }
+
     if (!success && httpFailCount >= HTTP_FAIL_LIMIT) {
       LOG(F("[SYSTEM] Too many HTTP failures, restarting ESP"));
       delay(1000);
-      ESP.restart();
+      apModeActive = true;
+      apStartTime = millis();
+      AP_Mode();   // start captive portal
+    }
+  }
+
+  // Firmware check timer
+  if (!apModeActive && now - lastFirmwareCheck >= FIRMWARE_CHECK_INTERVAL) {
+    if (!taskRunning) {
+      taskRunning = true;
+      lastFirmwareCheck = now;
+      LOG("[OTA] Checking firmware...");
+      fetchHTTPResponse(checkFirmwareURL.c_str());
+      taskRunning = false;
+    } else {
+      // GSM task running, defer the firmware check
+      firmwareCheckPending = true;
+      LOG("[OTA] GSM task running, deferring firmware check");
     }
   }
 
@@ -266,7 +306,7 @@ void loop() {
   }
   // AP mode timeout check
   if (apModeActive && millis() - apStartTime > AP_TIMEOUT) {
-    LOG(F("AP timeout reached, turning off Soft AP..."));
+    LOG("AP timeout reached, turning off Soft AP...");
     // Stop Soft AP and server
     WiFi.softAPdisconnect(true);
     server.end();

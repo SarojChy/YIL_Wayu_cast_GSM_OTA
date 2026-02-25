@@ -64,7 +64,8 @@ bool parseJson(const String& json, OtaMode Mode)
   }
 
   if (!doc.containsKey("version") || !doc.containsKey("bin")) {
-    LOG("Firmware already up to date.");
+    LOG("Firmware already up to date." + readRawVersion());
+
     return false;
   }
 

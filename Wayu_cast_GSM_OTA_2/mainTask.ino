@@ -1,4 +1,4 @@
-bool doTask() {
+bool sampelData() {
   bool detected = isBMPConnected(0x77);
   if (detected && !bmpOK) {
     LOG("BMP detected, initializing...");
@@ -15,38 +15,53 @@ bool doTask() {
     bmpOK = false;
     LOG("BMP disconnected!");
   }
+
   LOG("===== SDS Wakeup =====");
   sdsSerial.write(wakeCmd, 19);
   delay(100);
-  while (sdsSerial.available()) sdsSerial.read();
+
+  // Clear only command response for 1 second
+  uint32_t clrStart = millis();
+  while (millis() - clrStart < 1000) {
+    while (sdsSerial.available()) {
+      sdsSerial.read();
+    }
+    yield();
+  }
+
+  // Warmup SDS011 for 45s
   uint32_t warmupStart = millis();
   while (millis() - warmupStart < 45000) {
+    float temp25, temp10;
+    readSDS(temp25, temp10);  // drain continuously
     yield();
-    delay(10);
+    delay(5);
   }
   LOG("===== Sampling Started =====");
-  LOG(".......................");
-  SensorData s = sampleSensors(8, 4000);
+  lastSample = sampleSensors(10, 4000);  // store globally
+  LOG("===== Sampling Done =====");
+  hasSample = true;
+  return true;
+}
+bool sendTask() {
+  if (!hasSample) {
+    LOG("No sample available!");
+    return false;
+  }
+
   char jsonPayload[256];
   buildJson(
     jsonPayload,
     sizeof(jsonPayload),
     deviceID.c_str(),
-    s.p25,
-    s.p10,
-    s.h,
-    s.t,
-    s.temp_bmp180,
-    s.pressr_bmp180
+    lastSample.p25,
+    lastSample.p10,
+    lastSample.h,
+    lastSample.t,
+    lastSample.temp_bmp180,
+    lastSample.pressr_bmp180
   );
-
-  LOG("===== Sampling Done =====");
-  sdsSerial.write(sleepCmd, 19);
-  delay(100);
-
-
   LOG(jsonPayload);
-  LOG(".......................");
   String serverResponse;
   bool ok = httpPost(
               HTTP_URL_POST.c_str(),
@@ -55,15 +70,12 @@ bool doTask() {
               serverResponse
             );
 
-  if (ok)
-  {
-    //    Serial.println("\nPOST SUCCESS");
+  if (ok) {
+    hasSample = false;       // allow next sampling in the next interval
+    sdsSerial.write(sleepCmd, 19);  // only sleep on success
+    delay(100);
     return true;
   }
-  else
-  {
-    //    Serial.println("\nPOST FAILED");
-    return false;
-  }
 
+  return false;
 }

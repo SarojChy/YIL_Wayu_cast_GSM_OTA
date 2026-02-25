@@ -59,7 +59,6 @@ String readHTTPBody(int totalLen) {
   return fullResponse;
 }
 
-
 bool fetchHTTPResponse(const char* url) {
   LOG("\n===== START HTTP GET =====");
   int status, totalLen;
@@ -141,6 +140,7 @@ bool httpPost(const char* url,
   }
   LOGF("[HTTP] Status = %d, Response length = %d\n", status, dataLen);
   if (status != 200 && status != 201) {
+
     LOGF("[HTTP] Bad status: %d → aborting\n", status);
     return false;
   }

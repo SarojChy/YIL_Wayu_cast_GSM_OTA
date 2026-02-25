@@ -12,7 +12,7 @@ bool connectWiFi(uint32_t timeoutMs) {
     }
     yield();
     delay(500);
-    LOG(".");
+    LOGG(".");
   }
 
   LOG("\nWiFi connected");
@@ -30,7 +30,7 @@ void stopWiFi()
   delay(100);
   WiFi.forceSleepBegin();  // put WiFi into sleep
   delay(100);
-  Serial.println("WiFi stopped");
+  LOG("WiFi stopped");
 
 }
 
@@ -38,18 +38,17 @@ void stopWiFi()
 bool sendDataToServer() {
   bool responseStatus = false;
   if (WiFi.status() == WL_CONNECTED) {
-
-    WiFiClientSecure client;
-    client.setInsecure();
-    HTTPClient https;
-    https.begin(client, WiFi_SSL_URL);
-    https.addHeader("Content-Type", "application/json");
+    LOG(WiFi_checkFirmwareURL);
+    WiFiClient client;          // plain HTTP client
+    HTTPClient http;
+    http.begin(client, WiFi_checkFirmwareURL);
+    http.addHeader("Content-Type", "application/json");
     int httpResponseCode = -1;
     String response = "";
     for (int attempt = 1; attempt <= 3; attempt++) {
-      httpResponseCode = https.GET();
+      httpResponseCode = http.GET();
       LOG("Attempt " + String(attempt) + " - Http POST response: " + String(httpResponseCode));
-      response = https.getString();
+      response = http.getString();
       if (httpResponseCode == 200) {
         LOG("Success");
         parseJson(response, OTA_WIFI);
@@ -63,8 +62,8 @@ bool sendDataToServer() {
       yield();
       delay(500);
     }
-    //    Serial.println(response);
-    https.end();
+    LOG(response);
+    http.end();
 
   }
   else {
@@ -79,97 +78,83 @@ bool performOTA_Stream(String path) {
     LOG("WiFi not connected");
     return false;
   }
-  String Url = WiFi_SSLdomain + path;
+
+  path.trim();
+  String Url = WiFi_domain + path;
+  Url.trim();
   LOG(Url);
 
-  std::unique_ptr<BearSSL::WiFiClientSecure> client(
-    new BearSSL::WiFiClientSecure);
-
-  client->setInsecure();
-  client->setBufferSizes(512, 512);   // important
-  client->setTimeout(60000);
-
-  HTTPClient https;
-  https.setTimeout(60000);
+  WiFiClient client;          // plain HTTP client
+  HTTPClient http;
+  http.setTimeout(60000);
 
   LOG("Connecting to firmware server...");
-  if (!https.begin(*client, Url)) {
-    LOG("HTTPS begin failed");
+  if (!http.begin(client, Url)) {  // use client object
+    LOG("HTTP begin failed");
     return false;
   }
 
-  int httpCode = https.GET();
+  int httpCode = http.GET();
   LOG("HTTP code: " + String(httpCode));
-
 
   if (httpCode != 200) {
     LOG("Firmware download failed");
-    https.end();
+    http.end();
     return false;
   }
-  int contentLength = https.getSize();
+
+  int contentLength = http.getSize();
   LOG("Firmware size: " + String(contentLength));
 
   if (contentLength <= 0) {
     LOG("Invalid firmware size");
-    https.end();
+    http.end();
     return false;
   }
-  LOG("Firmware size: " + String(contentLength));
 
   Update.onProgress([](size_t progress, size_t total) {
     if (total == 0) return;
 
     static int last_percent = -1;
     int percent = (progress * 100) / total;
-
     if (percent != last_percent) {
       LOG("OTA Progress: " + String(percent) + "%");
-      //      Serial.printf("Free heap before OTA: %u\n", ESP.getFreeHeap());
-
       last_percent = percent;
     }
   });
 
-  if (contentLength <= 0) {
-    LOG("Invalid firmware size");
-    https.end();
-    return false;
-  }
-
   if (!Update.begin(contentLength)) {
-    Serial.println("Not enough space for OTA");
+    LOG("Not enough space for OTA");
     Update.printError(Serial);
-    https.end();
+    http.end();
     return false;
   }
 
-  Serial.println("Starting firmware write...");
-
-  WiFiClient *stream = https.getStreamPtr();
+  LOG("Starting firmware write...");
+  WiFiClient *stream = http.getStreamPtr();
   size_t written = Update.writeStream(*stream);
-
-  Serial.println("Written bytes: " + String(written));
+  LOG("Written bytes: " + String(written));
 
   if (written != (size_t)contentLength) {
-    Serial.println("Written size mismatch");
-    //    Update.abort();
-    https.end();
+    LOG("Written size mismatch");
+    http.end();
     return false;
   }
 
   if (!Update.end()) {
-    Serial.println("Update.end() failed");
+    LOG("Update.end() failed");
     Update.printError(Serial);
-    https.end();
+    http.end();
     return false;
   }
+
   if (!Update.isFinished()) {
-    Serial.println("Update not finished");
-    https.end();
+    LOG("Update not finished");
+    http.end();
     return false;
   }
-  Serial.println("OTA successful! Rebooting...");
-  https.end();
+
+  LOG("OTA successful! Rebooting...");
+  http.end();
   return true;
 }
